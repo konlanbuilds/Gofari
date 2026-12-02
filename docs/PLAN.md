@@ -17,8 +17,10 @@ Resolved implementation details are recorded in
   submissions are covered by integration tests.
 - Milestone 3's queue lifecycle is implemented in PostgreSQL and memory. The
   worker renews leases, finalizes cancellation, and periodically recovers
-  expired jobs. The demo command now runs against PostgreSQL.
-- **Next: Milestone 4**, focused on retry policy and production worker behavior.
+  expired jobs. The worker command uses PostgreSQL.
+- Milestone 4 is complete: retry policy and production worker behavior are
+  implemented.
+- **Next: Milestone 5**, the HTTP API.
 - The HTTP API is still a placeholder; API and operational milestones remain
   ahead.
 
@@ -442,20 +444,21 @@ correctly, and concurrent duplicate submissions produce one logical job.
 Acceptance: each job has at most one valid lease, a stale worker cannot finalize,
 and crashed-worker jobs become claimable again.
 
-### 4. Retries and workers — Next
+### 4. Retries and workers — Complete
 
 - Implement retry classification, execution timeouts, and jittered backoff.
 - Add bounded worker concurrency, panic recovery, and graceful shutdown.
 - Extend deterministic test executors to cover retry, panic, and timeout cases.
 
 Acceptance: successful, retryable, permanent, panicking, timed-out, and cancelled
-jobs reach the expected state.
+jobs reach the expected state. Worker concurrency is bounded and SIGTERM/SIGINT
+stop new claims, drain active jobs, and cancel remaining executions after the
+configured shutdown grace period.
 
 Status: heartbeat-driven cooperative cancellation, lease renewal, and expired
-lease recovery are implemented in Milestone 3. The demo runs multiple workers,
-but reusable concurrency management and production shutdown behavior remain.
-Executor errors are currently treated as permanent; retry classification,
-backoff, timeouts, and panic recovery are the next implementation work.
+lease recovery were implemented in Milestone 3. Milestone 4 adds retry
+classification and jittered backoff, per-attempt timeouts, panic recovery,
+bounded concurrency, result validation, and graceful shutdown.
 
 ### 5. HTTP API
 

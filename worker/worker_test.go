@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -32,12 +34,353 @@ func TestProcessOneExecutesRegisteredTask(t *testing.T) {
 	}
 }
 
+func TestProcessOneRetriesUnexpectedExecutorError(t *testing.T) {
+	store := memory.New()
+	enqueued, err := store.Enqueue(context.Background(), jobs.Job{
+		TargetKind: jobs.TargetTask, TargetName: "wait", MaxAttempts: 2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := registryWithExecutor(t, executorFunc(func(context.Context, jobs.Job) (json.RawMessage, error) {
+		return nil, errors.New("temporary failure")
+	}))
+	w := New(store, reg, "worker", time.Minute)
+	w.RetryBaseDelay = time.Minute
+	w.RetryMaxDelay = time.Minute
+	w.Jitter = func() float64 { return 1 }
+
+	processed, err := w.ProcessOne(context.Background())
+	if !processed || err != nil {
+		t.Fatalf("ProcessOne() = %v, %v", processed, err)
+	}
+	got, err := store.Get(context.Background(), enqueued.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != jobs.StatusQueued || got.Attempts != 1 || got.LastError != "temporary failure" ||
+		!got.RunAt.After(time.Now()) {
+		t.Fatalf("retryable failure state = %+v", got)
+	}
+}
+
+func TestProcessOneExhaustsRetryableFailureOnFinalAttempt(t *testing.T) {
+	store := memory.New()
+	enqueued, err := store.Enqueue(context.Background(), jobs.Job{
+		TargetKind: jobs.TargetTask, TargetName: "wait", MaxAttempts: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := registryWithExecutor(t, executorFunc(func(context.Context, jobs.Job) (json.RawMessage, error) {
+		return nil, errors.New("temporary failure")
+	}))
+	w := New(store, reg, "worker", time.Minute)
+
+	processed, err := w.ProcessOne(context.Background())
+	if !processed || err != nil {
+		t.Fatalf("ProcessOne() = %v, %v", processed, err)
+	}
+	got, err := store.Get(context.Background(), enqueued.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != jobs.StatusFailed || got.Attempts != 1 || got.LastError != "temporary failure" {
+		t.Fatalf("exhausted retry state = %+v", got)
+	}
+}
+
+func TestProcessOneMakesPermanentErrorTerminal(t *testing.T) {
+	store := memory.New()
+	enqueued, err := store.Enqueue(context.Background(), jobs.Job{
+		TargetKind: jobs.TargetTask, TargetName: "wait", MaxAttempts: 3,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := registryWithExecutor(t, executorFunc(func(context.Context, jobs.Job) (json.RawMessage, error) {
+		return nil, executor.Permanent(errors.New("invalid input"))
+	}))
+	w := New(store, reg, "worker", time.Minute)
+
+	processed, err := w.ProcessOne(context.Background())
+	if !processed || err != nil {
+		t.Fatalf("ProcessOne() = %v, %v", processed, err)
+	}
+	got, err := store.Get(context.Background(), enqueued.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != jobs.StatusFailed || got.Attempts != 1 || got.LastError != "invalid input" {
+		t.Fatalf("permanent failure state = %+v", got)
+	}
+}
+
+func TestProcessOneFailsUnknownTaskPermanently(t *testing.T) {
+	store := memory.New()
+	enqueued, err := store.Enqueue(context.Background(), jobs.Job{
+		TargetKind: jobs.TargetTask, TargetName: "missing", MaxAttempts: 4,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := New(store, executor.NewRegistry(), "worker", time.Minute)
+
+	processed, err := w.ProcessOne(context.Background())
+	if !processed || err != nil {
+		t.Fatalf("ProcessOne() = %v, %v", processed, err)
+	}
+	got, err := store.Get(context.Background(), enqueued.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != jobs.StatusFailed || got.LastError != "unknown task: missing" {
+		t.Fatalf("unknown task state = %+v", got)
+	}
+}
+
+func TestProcessOneRecoversPanicAsRetryable(t *testing.T) {
+	store := memory.New()
+	enqueued, err := store.Enqueue(context.Background(), jobs.Job{
+		TargetKind: jobs.TargetTask, TargetName: "wait", MaxAttempts: 2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := registryWithExecutor(t, executorFunc(func(context.Context, jobs.Job) (json.RawMessage, error) {
+		panic("unexpected")
+	}))
+	w := New(store, reg, "worker", time.Minute)
+	w.Jitter = func() float64 { return 0 }
+
+	processed, err := w.ProcessOne(context.Background())
+	if !processed || err != nil {
+		t.Fatalf("ProcessOne() = %v, %v", processed, err)
+	}
+	got, err := store.Get(context.Background(), enqueued.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != jobs.StatusQueued || got.LastError != "executor panic: unexpected" {
+		t.Fatalf("panic state = %+v", got)
+	}
+}
+
+func TestProcessOneTimesOutExecutorRetryably(t *testing.T) {
+	store := memory.New()
+	enqueued, err := store.Enqueue(context.Background(), jobs.Job{
+		TargetKind: jobs.TargetTask, TargetName: "wait", MaxAttempts: 2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := registryWithExecutor(t, executorFunc(func(ctx context.Context, _ jobs.Job) (json.RawMessage, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}))
+	w := New(store, reg, "worker", time.Minute)
+	w.ExecutionTimeout = time.Millisecond
+	w.Jitter = func() float64 { return 0 }
+
+	processed, err := w.ProcessOne(context.Background())
+	if !processed || err != nil {
+		t.Fatalf("ProcessOne() = %v, %v", processed, err)
+	}
+	got, err := store.Get(context.Background(), enqueued.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != jobs.StatusQueued || got.LastError != context.DeadlineExceeded.Error() {
+		t.Fatalf("timeout state = %+v", got)
+	}
+}
+
+func TestProcessOneRejectsInvalidAndOversizedResults(t *testing.T) {
+	tests := []struct {
+		name   string
+		result json.RawMessage
+		limit  int
+	}{
+		{name: "invalid JSON", result: json.RawMessage("{"), limit: 10},
+		{name: "oversized JSON", result: json.RawMessage(`{"long":true}`), limit: 4},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			store := memory.New()
+			enqueued, err := store.Enqueue(context.Background(), jobs.Job{
+				TargetKind: jobs.TargetTask, TargetName: "wait", MaxAttempts: 2,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			reg := registryWithExecutor(t, executorFunc(func(context.Context, jobs.Job) (json.RawMessage, error) {
+				return tt.result, nil
+			}))
+			w := New(store, reg, "worker", time.Minute)
+			w.MaxResultBytes = tt.limit
+			processed, err := w.ProcessOne(context.Background())
+			if !processed || err != nil {
+				t.Fatalf("ProcessOne() = %v, %v", processed, err)
+			}
+			got, err := store.Get(context.Background(), enqueued.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Status != jobs.StatusFailed {
+				t.Fatalf("invalid result status = %q, want failed", got.Status)
+			}
+		})
+	}
+}
+
 func TestRunStopsOnContextCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	w := New(newHeartbeatMemoryStore(), executor.NewRegistry(), "worker", time.Second)
 	if err := w.Run(ctx, time.Millisecond); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestRunBoundsConcurrentExecutions(t *testing.T) {
+	const jobCount = 6
+	store := memory.New()
+	for i := 0; i < jobCount; i++ {
+		if _, err := store.Enqueue(context.Background(), jobs.Job{
+			TargetKind: jobs.TargetTask, TargetName: "wait", MaxAttempts: 1,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var active atomic.Int32
+	var maximum atomic.Int32
+	var completed atomic.Int32
+	ctx, cancel := context.WithCancel(context.Background())
+	reg := registryWithExecutor(t, executorFunc(func(context.Context, jobs.Job) (json.RawMessage, error) {
+		current := active.Add(1)
+		for observed := maximum.Load(); current > observed && !maximum.CompareAndSwap(observed, current); observed = maximum.Load() {
+		}
+		time.Sleep(10 * time.Millisecond)
+		active.Add(-1)
+		if completed.Add(1) == jobCount {
+			cancel()
+		}
+		return json.RawMessage(`{"ok":true}`), nil
+	}))
+	w := New(store, reg, "worker", time.Minute)
+	w.Concurrency = 2
+	w.RecoveryInterval = time.Hour
+	w.ShutdownTimeout = time.Second
+
+	if err := w.Run(ctx, time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	if got := maximum.Load(); got != 2 {
+		t.Fatalf("maximum concurrent executions = %d, want 2", got)
+	}
+	for _, status := range []jobs.Status{jobs.StatusSucceeded} {
+		listed, err := store.List(context.Background(), status, jobCount)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(listed) != jobCount {
+			t.Fatalf("jobs with status %q = %d, want %d", status, len(listed), jobCount)
+		}
+	}
+}
+
+func TestRunCancelsExecutionsAfterShutdownGraceAndFinalizesRetry(t *testing.T) {
+	for _, maxAttempts := range []int{1, 2} {
+		t.Run(fmt.Sprintf("max_attempts_%d", maxAttempts), func(t *testing.T) {
+			store := memory.New()
+			enqueued, err := store.Enqueue(context.Background(), jobs.Job{
+				TargetKind: jobs.TargetTask, TargetName: "wait", MaxAttempts: maxAttempts,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			started := make(chan struct{}, 1)
+			reg := registryWithExecutor(t, &waitForCancellationExecutor{
+				started: started, canceled: make(chan error, 1),
+			})
+			w := New(store, reg, "worker", time.Minute)
+			w.Concurrency = 1
+			w.RecoveryInterval = time.Hour
+			w.ShutdownTimeout = 5 * time.Millisecond
+
+			ctx, cancel := context.WithCancel(context.Background())
+			runDone := make(chan error, 1)
+			go func() { runDone <- w.Run(ctx, time.Millisecond) }()
+			select {
+			case <-started:
+			case <-time.After(time.Second):
+				t.Fatal("executor did not start")
+			}
+			cancel()
+			if err := <-runDone; err != nil {
+				t.Fatalf("Worker.Run() = %v", err)
+			}
+
+			got, err := store.Get(context.Background(), enqueued.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantStatus := jobs.StatusQueued
+			if maxAttempts == 1 {
+				wantStatus = jobs.StatusFailed
+			}
+			if got.Status != wantStatus || got.LastError != "worker shutdown" {
+				t.Fatalf("shutdown state = %+v, want status %q and worker shutdown error", got, wantStatus)
+			}
+		})
+	}
+}
+
+func TestRunDrainsExecutionDuringShutdownGrace(t *testing.T) {
+	store := memory.New()
+	enqueued, err := store.Enqueue(context.Background(), jobs.Job{
+		TargetKind: jobs.TargetTask, TargetName: "wait", MaxAttempts: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	reg := registryWithExecutor(t, executorFunc(func(context.Context, jobs.Job) (json.RawMessage, error) {
+		started <- struct{}{}
+		<-release
+		return json.RawMessage(`{"done":true}`), nil
+	}))
+	w := New(store, reg, "worker", time.Minute)
+	w.Concurrency = 1
+	w.RecoveryInterval = time.Hour
+	w.ShutdownTimeout = time.Second
+
+	ctx, cancel := context.WithCancel(context.Background())
+	runDone := make(chan error, 1)
+	go func() { runDone <- w.Run(ctx, time.Millisecond) }()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("executor did not start")
+	}
+	cancel()
+	select {
+	case err := <-runDone:
+		t.Fatalf("Worker.Run() returned before in-flight work drained: %v", err)
+	case <-time.After(10 * time.Millisecond):
+	}
+	close(release)
+	if err := <-runDone; err != nil {
+		t.Fatalf("Worker.Run() = %v", err)
+	}
+	got, err := store.Get(context.Background(), enqueued.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != jobs.StatusSucceeded {
+		t.Fatalf("drained job status = %q, want succeeded", got.Status)
 	}
 }
 
@@ -189,6 +532,12 @@ func (s *recoveryMemoryStore) RecoverExpired(ctx context.Context, limit int) ([]
 type waitForCancellationExecutor struct {
 	started  chan<- struct{}
 	canceled chan<- error
+}
+
+type executorFunc func(context.Context, jobs.Job) (json.RawMessage, error)
+
+func (f executorFunc) Execute(ctx context.Context, job jobs.Job) (json.RawMessage, error) {
+	return f(ctx, job)
 }
 
 func (e *waitForCancellationExecutor) Execute(ctx context.Context, _ jobs.Job) (json.RawMessage, error) {

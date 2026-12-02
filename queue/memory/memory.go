@@ -230,7 +230,7 @@ func (s *Store) AcknowledgeSuccess(ctx context.Context, id uuid.UUID, leaseToken
 	return nil
 }
 
-func (s *Store) AcknowledgeFailure(ctx context.Context, id uuid.UUID, leaseToken uuid.UUID, lastErr string, retryAt *time.Time) error {
+func (s *Store) AcknowledgeFailure(ctx context.Context, id uuid.UUID, leaseToken uuid.UUID, lastErr string, retryDelay *time.Duration) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -266,11 +266,11 @@ func (s *Store) AcknowledgeFailure(ctx context.Context, id uuid.UUID, leaseToken
 		return nil
 	}
 
-	permanent := retryAt == nil
+	permanent := retryDelay == nil
 	if !permanent && j.Attempts < j.MaxAttempts {
 		j.LastError = lastErr
 		j.Status = jobs.StatusQueued
-		j.RunAt = *retryAt
+		j.RunAt = now.Add(*retryDelay)
 		j.FinishedAt = nil
 		j.LeaseUntil = nil
 		j.LeaseToken = uuid.Nil

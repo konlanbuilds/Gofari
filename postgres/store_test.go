@@ -396,17 +396,17 @@ func TestPostgresFailureRetryExhaustion(t *testing.T) {
 	enqueued := enqueueTestJob(t, store, "retry-exhaustion", 2)
 
 	first := claimTestJob(t, store, "worker-1", time.Minute)
-	retryAt := time.Now().Add(time.Hour)
-	if err := store.AcknowledgeFailure(ctx, first.ID, first.LeaseToken, "temporary", &retryAt); err != nil {
+	retryDelay := time.Hour
+	if err := store.AcknowledgeFailure(ctx, first.ID, first.LeaseToken, "temporary", &retryDelay); err != nil {
 		t.Fatalf("acknowledge retryable failure: %v", err)
 	}
 	got, err := store.Get(ctx, enqueued.ID)
 	if err != nil {
 		t.Fatalf("get queued retry: %v", err)
 	}
+	remainingDelay := time.Until(got.RunAt)
 	if got.Status != jobs.StatusQueued || got.Attempts != 1 || got.LastError != "temporary" ||
-		got.FinishedAt != nil || got.RunAt.Sub(retryAt) > time.Microsecond ||
-		retryAt.Sub(got.RunAt) > time.Microsecond {
+		got.FinishedAt != nil || remainingDelay < time.Hour-time.Second || remainingDelay > time.Hour {
 		t.Fatalf("retryable failure state = %#v", got)
 	}
 
@@ -417,8 +417,7 @@ func TestPostgresFailureRetryExhaustion(t *testing.T) {
 	if second.Attempts != 2 {
 		t.Fatalf("second claim attempts = %d, want 2", second.Attempts)
 	}
-	retryAt = time.Now().Add(time.Hour)
-	if err := store.AcknowledgeFailure(ctx, second.ID, second.LeaseToken, "exhausted", &retryAt); err != nil {
+	if err := store.AcknowledgeFailure(ctx, second.ID, second.LeaseToken, "exhausted", &retryDelay); err != nil {
 		t.Fatalf("acknowledge exhausted failure: %v", err)
 	}
 	got, err = store.Get(ctx, enqueued.ID)

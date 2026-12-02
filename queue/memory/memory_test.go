@@ -113,8 +113,8 @@ func TestFailureRetryAndCancellation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	retryAt := time.Now().UTC().Add(-time.Second)
-	if err := store.AcknowledgeFailure(context.Background(), job.ID, claimed.LeaseToken, "retry me", &retryAt); err != nil {
+	retryDelay := time.Duration(0)
+	if err := store.AcknowledgeFailure(context.Background(), job.ID, claimed.LeaseToken, "retry me", &retryDelay); err != nil {
 		t.Fatal(err)
 	}
 	got, err := store.Get(context.Background(), job.ID)

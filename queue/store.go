@@ -21,7 +21,8 @@ type Store interface {
 	Claim(ctx context.Context, workerID string, lease time.Duration) (*jobs.Job, error)
 	Heartbeat(ctx context.Context, id uuid.UUID, leaseToken uuid.UUID, lease time.Duration) (cancelRequested bool, err error)
 	AcknowledgeSuccess(ctx context.Context, id uuid.UUID, leaseToken uuid.UUID, result []byte) error
-	AcknowledgeFailure(ctx context.Context, id uuid.UUID, leaseToken uuid.UUID, lastErr string, retryAt *time.Time) error
+	// A nil retryDelay marks the failure permanent; otherwise the store schedules using its clock.
+	AcknowledgeFailure(ctx context.Context, id uuid.UUID, leaseToken uuid.UUID, lastErr string, retryDelay *time.Duration) error
 	CancelRequested(ctx context.Context, id uuid.UUID) error
 	RecoverExpired(ctx context.Context, limit int) ([]jobs.Job, error)
 	Retry(ctx context.Context, id uuid.UUID) error

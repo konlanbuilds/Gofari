@@ -175,14 +175,14 @@ func (s *Store) AcknowledgeSuccess(ctx context.Context, id, leaseToken uuid.UUID
 	return nil
 }
 
-func (s *Store) AcknowledgeFailure(ctx context.Context, id, leaseToken uuid.UUID, lastErr string, retryAt *time.Time) error {
+func (s *Store) AcknowledgeFailure(ctx context.Context, id, leaseToken uuid.UUID, lastErr string, retryDelay *time.Duration) error {
 	if len(lastErr) > 4096 {
 		lastErr = truncateUTF8(lastErr, 4096)
 	}
-	permanent := retryAt == nil
-	var retryTime any
-	if retryAt != nil {
-		retryTime = *retryAt
+	permanent := retryDelay == nil
+	var retrySeconds float64
+	if retryDelay != nil {
+		retrySeconds = retryDelay.Seconds()
 	}
 	tag, err := s.Pool.Exec(ctx, `
 		UPDATE jobs
@@ -203,7 +203,7 @@ func (s *Store) AcknowledgeFailure(ctx context.Context, id, leaseToken uuid.UUID
 		        WHEN cancel_requested_at IS NULL
 		          AND NOT $3::boolean
 		          AND attempts < max_attempts
-		        THEN $5
+		        THEN now() + make_interval(secs => $5)
 		        ELSE run_at
 		    END,
 		    lease_until = NULL,
@@ -213,7 +213,7 @@ func (s *Store) AcknowledgeFailure(ctx context.Context, id, leaseToken uuid.UUID
 		WHERE id = $1
 		  AND lease_token = $2
 		  AND status = 'running'
-		  AND lease_until >= now()`, id, leaseToken, permanent, lastErr, retryTime)
+		  AND lease_until >= now()`, id, leaseToken, permanent, lastErr, retrySeconds)
 	if err != nil {
 		return err
 	}

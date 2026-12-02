@@ -11,8 +11,8 @@ Configuration is environment-based (`GOFARI_*`). Copy `.env.example` to `.env`
 and load it into your shell (for example `set -a; source .env; set +a`); the
 commands do not read `.env` automatically.
 
-The demo worker uses PostgreSQL. Start the database and apply migrations
-explicitly before running it:
+The worker uses PostgreSQL. Start the database and apply migrations explicitly
+before running it:
 
 ```bash
 docker compose up -d db
@@ -20,11 +20,11 @@ go run ./cmd/migrate up
 go run ./cmd/worker
 ```
 
-Services do not run migrations at startup.
+Services do not run migrations at startup. The worker runs until interrupted
+(Ctrl+C or SIGTERM), processes registered `test_success` and `test_fail` tasks,
+and waits if the queue is empty. Enqueue jobs through the queue store until the
+HTTP API is implemented.
 
-The worker is a finite demo that submits and processes sample jobs for about
-10 seconds. Milestones 1-3 are implemented, including PostgreSQL persistence
-and integration coverage for idempotent submissions and queue lifecycle
-operations. Milestone 4 is next: retry policy, execution timeouts, panic
-recovery, and production worker shutdown/concurrency behavior. The HTTP API
-remains a placeholder.
+Milestones 1-4 are implemented, including PostgreSQL persistence, retries,
+execution timeouts, panic recovery, bounded concurrency, and graceful shutdown.
+The HTTP API remains a placeholder.

@@ -7,18 +7,19 @@ Decision IDs (`D-*`) are stable references for code comments and pull requests.
 
 ## Implementation Status
 
-The implementation currently covers the foundation, PostgreSQL persistence,
-and queue lifecycle through Milestone 3. Both `postgres.Store` and the memory
-store implement claiming, heartbeats, guarded finalization, cancellation,
-expired-lease recovery, and manual retry. `cmd/worker` uses PostgreSQL; migrations
-remain an explicit operator step.
+The implementation covers Milestones 1-4: the foundation, PostgreSQL
+persistence, queue lifecycle, and worker retry/shutdown behavior. Both
+`postgres.Store` and the memory store implement claiming, heartbeats, guarded
+finalization, cancellation, expired-lease recovery, and manual retry.
+`cmd/worker` uses PostgreSQL and runs until SIGINT/SIGTERM; migrations remain an
+explicit operator step.
 
 Milestone 2 acceptance is covered by PostgreSQL integration tests for clean
 schema migration, enqueue/get/list, semantic idempotent replay, payload/version
-conflicts, and concurrent duplicate submissions. Milestone 4 is next: classify
-executor errors, apply retry backoff, add execution timeouts and panic recovery,
-and harden reusable worker concurrency and shutdown. The HTTP API has not been
-implemented yet.
+conflicts, and concurrent duplicate submissions. Milestone 4 adds executor
+classification, retry backoff, execution timeouts, panic recovery, bounded
+worker concurrency, and graceful shutdown. The HTTP API has not been implemented
+yet.
 
 ---
 
