@@ -14,7 +14,8 @@ func TestLoadDefaults(t *testing.T) {
 	if c.WorkerConcurrency != 4 || c.WorkerLeaseDuration != 30*time.Second {
 		t.Fatalf("unexpected defaults: %+v", c)
 	}
-	if c.WorkerLeaseHeartbeat != 10*time.Second || c.DBMaxConns != 10 || c.DBMinConns != 1 {
+	if c.WorkerLeaseHeartbeat != 10*time.Second || c.WorkerRecoveryInterval != 10*time.Second ||
+		c.DBMaxConns != 10 || c.DBMinConns != 1 {
 		t.Fatalf("unexpected extended defaults: %+v", c)
 	}
 	if c.WorkerID == "" {
@@ -35,5 +36,13 @@ func TestLoadRejectsInvalidHeartbeat(t *testing.T) {
 	t.Setenv("GOFARI_WORKER_LEASE_HEARTBEAT", "20s")
 	if _, err := Load(); err == nil {
 		t.Fatal("expected heartbeat validation error")
+	}
+}
+
+func TestLoadRejectsInvalidRecoveryInterval(t *testing.T) {
+	t.Setenv("GOFARI_DATABASE_URL", "postgres://localhost/gofari")
+	t.Setenv("GOFARI_WORKER_RECOVERY_INTERVAL", "0s")
+	if _, err := Load(); err == nil {
+		t.Fatal("expected recovery interval validation error")
 	}
 }

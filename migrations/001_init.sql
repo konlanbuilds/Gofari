@@ -13,7 +13,7 @@ CREATE TABLE jobs (
     run_at timestamptz NOT NULL DEFAULT now(),
     lease_until timestamptz,
     lease_token uuid,
-ransaction   worker_id text,
+    worker_id text,
     cancel_requested_at timestamptz,
     last_error text,
     result jsonb,

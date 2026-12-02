@@ -5,6 +5,21 @@ Status: **active implementation contract**. These decisions resolve ambiguities 
 
 Decision IDs (`D-*`) are stable references for code comments and pull requests.
 
+## Implementation Status
+
+The implementation currently covers the foundation, PostgreSQL persistence,
+and queue lifecycle through Milestone 3. Both `postgres.Store` and the memory
+store implement claiming, heartbeats, guarded finalization, cancellation,
+expired-lease recovery, and manual retry. `cmd/worker` uses PostgreSQL; migrations
+remain an explicit operator step.
+
+Milestone 2 acceptance is covered by PostgreSQL integration tests for clean
+schema migration, enqueue/get/list, semantic idempotent replay, payload/version
+conflicts, and concurrent duplicate submissions. Milestone 4 is next: classify
+executor errors, apply retry backoff, add execution timeouts and panic recovery,
+and harden reusable worker concurrency and shutdown. The HTTP API has not been
+implemented yet.
+
 ---
 
 ## 1. Repository and package layout
@@ -930,8 +945,8 @@ traces may carry it; metrics may not until an allowlist exists.
 - **Contract:** one lifecycle suite run against both `queue/memory` and
   `postgres`. Memory must emulate claims, attempts, tokens, cancellation, and
   retry terminal rules closely enough for the suite to be meaningful.
-- **PostgreSQL integration:** build tag `integration`, `TEST_DATABASE_URL`
-  required. Migrate to latest, truncate `jobs` between tests. Cover:
+- **PostgreSQL integration:** build tag `integration`, `GOFARI_TEST_DATABASE_URL`
+  required. Migrate to latest and isolate each test in its own schema. Cover:
   - concurrent claimers: `N` workers claim `M` jobs, no job claimed twice
   - stale lease token cannot finalize
   - expired lease recovery (queued, failed on final attempt, cancelled)

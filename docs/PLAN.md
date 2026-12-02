@@ -9,6 +9,19 @@ Resolved implementation details are recorded in
 [DECISIONS.md](./DECISIONS.md). If this plan and that document disagree,
 `DECISIONS.md` is authoritative.
 
+## Implementation Status
+
+- Milestone 1 is complete.
+- Milestone 2 is complete: PostgreSQL persistence, explicit migrations,
+  idempotent replay, payload/version conflict handling, and concurrent duplicate
+  submissions are covered by integration tests.
+- Milestone 3's queue lifecycle is implemented in PostgreSQL and memory. The
+  worker renews leases, finalizes cancellation, and periodically recovers
+  expired jobs. The demo command now runs against PostgreSQL.
+- **Next: Milestone 4**, focused on retry policy and production worker behavior.
+- The HTTP API is still a placeholder; API and operational milestones remain
+  ahead.
+
 ## Product Scope
 
 Gofari provides:
@@ -394,7 +407,7 @@ respectively.
 
 ## Milestones
 
-### 1. Contracts and foundation
+### 1. Contracts and foundation — Complete
 
 - Define configuration, public Go interfaces, statuses, errors, executor
   interface, and shutdown behavior.
@@ -405,7 +418,7 @@ respectively.
 
 Acceptance: `go test ./...` passes and the public contracts are stable.
 
-### 2. PostgreSQL persistence
+### 2. PostgreSQL persistence — Complete
 
 - Add embedded migrations and pgx connection pooling.
 - Implement job insertion, retrieval, listing, and idempotent replay
@@ -417,7 +430,7 @@ Acceptance: `go test ./...` passes and the public contracts are stable.
 Acceptance: a clean PostgreSQL instance can be migrated and store/retrieve jobs
 correctly, and concurrent duplicate submissions produce one logical job.
 
-### 3. Queue claiming and recovery
+### 3. Queue claiming and recovery — Complete
 
 - Implement atomic claiming with `FOR UPDATE SKIP LOCKED`.
 - Add leases, lease tokens, and heartbeat lease renewal.
@@ -429,15 +442,20 @@ correctly, and concurrent duplicate submissions produce one logical job.
 Acceptance: each job has at most one valid lease, a stale worker cannot finalize,
 and crashed-worker jobs become claimable again.
 
-### 4. Retries and workers
+### 4. Retries and workers — Next
 
 - Implement retry classification, execution timeouts, and jittered backoff.
-- Add bounded worker concurrency, panic recovery, cooperative cancellation, and
-  graceful shutdown.
-- Add deterministic test executors.
+- Add bounded worker concurrency, panic recovery, and graceful shutdown.
+- Extend deterministic test executors to cover retry, panic, and timeout cases.
 
 Acceptance: successful, retryable, permanent, panicking, timed-out, and cancelled
 jobs reach the expected state.
+
+Status: heartbeat-driven cooperative cancellation, lease renewal, and expired
+lease recovery are implemented in Milestone 3. The demo runs multiple workers,
+but reusable concurrency management and production shutdown behavior remain.
+Executor errors are currently treated as permanent; retry classification,
+backoff, timeouts, and panic recovery are the next implementation work.
 
 ### 5. HTTP API
 
